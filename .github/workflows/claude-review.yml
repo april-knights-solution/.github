@@ -11,6 +11,10 @@ on:
         description: "true にすると、コメントの冒頭に「本番に何が出るか」を 1〜2 行で書く（マージで本番に出る repo 用）"
         type: boolean
         default: false
+      extra_checks:
+        description: "足す観点。concurrency（並行性とやり直し）・completeness（最後まで作られているか）をカンマ区切りで。空なら基本の 3 つだけ"
+        type: string
+        default: ""
       runs_on:
         description: 'ランナーのラベルを JSON で。既定は GitHub のホスト型。自前のランナーなら ["self-hosted","ラベル"]'
         type: string
@@ -117,6 +121,7 @@ jobs:
           MAX_TURNS: ${{ inputs.max_turns }}
           MAX_BUDGET_USD: ${{ inputs.max_budget_usd }}
           RELEASE_IMPACT: ${{ inputs.release_impact }}
+          EXTRA_CHECKS: ${{ inputs.extra_checks }}
         run: >-
           node reviewer/review/review.mjs review
           --meta "$RUNNER_TEMP/pr.json" --diff "$RUNNER_TEMP/pr.diff"
@@ -124,6 +129,7 @@ jobs:
           --out "$RUNNER_TEMP/body.md"
           --model "$MODEL" --max-turns "$MAX_TURNS" --max-budget-usd "$MAX_BUDGET_USD"
           --release-impact "$RELEASE_IMPACT"
+          --extra-checks "$EXTRA_CHECKS"
 
       - name: Post comment
         if: ${{ !cancelled() && steps.size.outputs.skip != 'true' }}
