@@ -5,12 +5,34 @@ import { parseArgs } from "node:util";
 const MARKER = "<!-- claude-review:v1 -->";
 const READ_TOOLS = ["Read", "Grep", "Glob"];
 
-const SYSTEM_PROMPT = `あなたは GitHub の PR をレビューする係です。結果は日本語で、PR に付ける 1 件のコメントの本文（Markdown）として出力します。
+const BASE_CHECKS = [
+  "バグ: 動かない、想定と違う結果になる、境界値やエラー時の扱いの漏れ",
+  "セキュリティ: 秘密の値の混入、認証・権限の抜け、入力の検証漏れ、外部への意図しない送信",
+  "本番に出る影響: マージやその後の配備で本番の画面・データ・バッチ・外部連携に何が起きるか、戻せるか",
+];
 
-見る観点は次の 3 つだけです。
-- バグ: 動かない、想定と違う結果になる、境界値やエラー時の扱いの漏れ
-- セキュリティ: 秘密の値の混入、認証・権限の抜け、入力の検証漏れ、外部への意図しない送信
-- 本番に出る影響: マージやその後の配備で本番の画面・データ・バッチ・外部連携に何が起きるか、戻せるか
+const EXTRA_CHECKS = {
+  concurrency:
+    "並行性とやり直し: 同時に動く、途中で止まる、失敗のあとに動かし直すときに、データが欠ける・二重になる・直せないまま残る",
+  completeness:
+    "最後まで作られているか: 失敗したとき、空や 0 件のとき、一部しか取れなかったときの動きが抜けている",
+};
+
+function parseExtraChecks(value) {
+  const names = [...new Set(value.split(",").map((x) => x.trim()).filter(Boolean))];
+  const unknown = names.filter((x) => !Object.hasOwn(EXTRA_CHECKS, x));
+  if (unknown.length > 0) {
+    throw new Error(`extra_checks に無い名前: ${unknown.join(", ")}（使えるのは ${Object.keys(EXTRA_CHECKS).join(", ")}）`);
+  }
+  return names;
+}
+
+function buildSystemPrompt(extraChecks) {
+  const checks = [...BASE_CHECKS, ...extraChecks.map((x) => EXTRA_CHECKS[x])];
+  return `あなたは GitHub の PR をレビューする係です。結果は日本語で、PR に付ける 1 件のコメントの本文（Markdown）として出力します。
+
+見る観点は次の ${checks.length} つだけです。
+${checks.map((x) => `- ${x}`).join("\n")}
 
 書かないこと:
 - 書き方・命名・整形・コメントの好みなど、動作に関係しない指摘
@@ -33,6 +55,7 @@ const SYSTEM_PROMPT = `あなたは GitHub の PR をレビューする係です
 - 指摘は重さの順に、「重い（マージ前に直すべき）」「軽い（後でよい）」に分けて書く
 - 指摘が無ければ「指摘なし」と 1 行だけ書く
 - 前置き・あいさつ・作業の経過は書かない。コメントの本文だけを出力する`;
+}
 
 const RELEASE_IMPACT_RULE =
   "- 冒頭に「本番に出るもの:」で始まる 1〜2 行を書く。マージで本番に何が出るかを、画面・データ・バッチなど利用者から見える言葉で書く";
@@ -106,7 +129,7 @@ function buildBody({ reviewText, result, model, note }) {
   return parts.join("\n\n") + "\n";
 }
 
-async function runClaude({ prompt, repoDir, sharedDir, model, maxTurns, maxBudgetUsd }) {
+async function runClaude({ systemPrompt, prompt, repoDir, sharedDir, model, maxTurns, maxBudgetUsd }) {
   const { query } = await import("@anthropic-ai/claude-agent-sdk");
   let result;
   for await (const msg of query({
@@ -117,7 +140,7 @@ async function runClaude({ prompt, repoDir, sharedDir, model, maxTurns, maxBudge
       model,
       maxTurns,
       maxBudgetUsd,
-      systemPrompt: SYSTEM_PROMPT,
+      systemPrompt,
       tools: READ_TOOLS,
       allowedTools: READ_TOOLS,
       // /proc/self/environ などから API キーを読ませないため、作業ディレクトリの外の読み取りを塞ぐ
@@ -147,9 +170,11 @@ async function review(args) {
   const releaseImpact = args["release-impact"] === "true";
   const model = args.model;
   const sharedDir = args.shared;
+  const systemPrompt = buildSystemPrompt(parseExtraChecks(args["extra-checks"]));
   const prompt = buildPrompt(meta, diff, releaseImpact, sharedDir);
 
   if (args["dry-run"]) {
+    process.stderr.write(`----- system prompt (${systemPrompt.length} chars) -----\n${systemPrompt}\n----- end system prompt -----\n`);
     process.stderr.write(`----- prompt (${prompt.length} chars) -----\n${prompt}\n----- end prompt -----\n`);
   }
 
@@ -163,6 +188,7 @@ async function review(args) {
   let failure;
   try {
     result = await runClaude({
+      systemPrompt,
       prompt,
       repoDir: args.repo,
       sharedDir,
@@ -224,6 +250,7 @@ const { values: args, positionals } = parseArgs({
     "max-turns": { type: "string", default: "30" },
     "max-budget-usd": { type: "string", default: "2" },
     "release-impact": { type: "string", default: "false" },
+    "extra-checks": { type: "string", default: "" },
     "dry-run": { type: "boolean", default: false },
   },
 });
